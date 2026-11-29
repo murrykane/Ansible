@@ -11,3 +11,6 @@ infisical_containers:
   - project: authentik-prod-2
     path: /authentik-prod-2
     env: prod
+  - project: firefly-prod-1
+    path: /firefly-prod-1
+    env: prod
