@@ -1,19 +1,19 @@
 infisical_containers:
-  - project: infisical-dev-1
-    path: /infisical-dev-1
-    env: dev
+  # - project: infisical-dev-1
+  #   path: /infisical-dev-1
+  #   env: dev
   - project: security-dev-1
     path: /security-dev-1
     env: dev
-  - project: wallos-dev-1
-    path: /wallos-dev-1
-    env: dev
+  # - project: wallos-dev-1
+  #   path: /wallos-dev-1
+  #   env: dev
   - project: autoheal-dev-1
     path: /autoheal-dev-1
     env: dev
-  - project: actual-dev-1
-    path: /actual-dev-1
-    env: dev
-  - project: firefly-dev-1
-    path: /firefly-dev-1
-    env: dev
+  # - project: actual-dev-1
+  #   path: /actual-dev-1
+  #   env: dev
+  # - project: firefly-dev-1
+  #   path: /firefly-dev-1
+  #   env: dev
