@@ -46,7 +46,10 @@
         force: true
         accept_hostkey: true
       loop: "{{ source_repos }}"
-      become: false
+      # Must run as semaphore (its SSH key reaches Unraid), not root. The inventory sets ansible_become: true,
+      # and a variable beats the "become: false" keyword, so override the variable itself.
+      vars:
+        ansible_become: false
 
     - name: Count files in each checkout
       ansible.builtin.shell: >-
