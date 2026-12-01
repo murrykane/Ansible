@@ -1,0 +1,17 @@
+# repo_excludes.txt  -  rsync --exclude-from list (one pattern per line, # = comment)
+#
+# Things that must never be taken from git AND never touched on the hub or any host:
+# they are not copied, and (because excluded) never deleted by --delete either.
+# A leading / anchors the pattern at /opt/repos, so "/kaneworld/retired/" is that folder only.
+
+# git plumbing
+.git
+.gitignore
+.gitleaks.toml
+README.md
+
+# folders you don't want deployed
+/kaneworld/retired/
+
+# LIVE data that sits inside the repo tree (dockhand-prod-1 mounts ./dockhand_data)
+dockhand_data
