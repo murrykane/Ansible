@@ -5,7 +5,7 @@ staging_path: /opt/repo-staging       # clean clones live here, OUTSIDE /opt/rep
 git_ssh_base: "ssh://root@kaneserver.kane.mk/mnt/user/data/sourcecontrol"
 git_branch: main
 
-source_repos: [kaneworld, homelab, terraform, kaneworld-dev, scripts, ansible]
+source_repos: [kaneworld, homelab, terraform, scripts, ansible]
 
 # Safety net: refuse to mirror (with --delete) if a clone looks empty or broken.
 min_files:
