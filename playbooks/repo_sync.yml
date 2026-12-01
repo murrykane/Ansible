@@ -13,6 +13,7 @@
 - name: Clone from source control on the hub and mirror into /opt/repos
   hosts: cyborg.kane.mk
   gather_facts: false
+  any_errors_fatal: true   # if the hub step fails, stop everything: never push a half-updated hub to the hosts
   vars_files: [vars/repo_sync.yml]
 
   tasks:
