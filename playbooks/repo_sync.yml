@@ -148,6 +148,7 @@
         dest: "{{ dest_base_path }}/"
         delete: true
         recursive: true
+        delay_updates: false   # synchronize defaults to --delay-updates, which rsync refuses to combine with --inplace
         rsync_opts:
           - "--inplace"
           - "--exclude-from={{ playbook_dir }}/repo_excludes.txt"
