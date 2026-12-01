@@ -1,0 +1,25 @@
+---
+repo_base_path: /opt/repos            # the hub tree (cyborg) and the same path on every host
+dest_base_path: /opt/repos
+staging_path: /opt/repo-staging       # clean clones live here, OUTSIDE /opt/repos, so they never get pushed
+git_ssh_base: "ssh://root@kaneserver.kane.mk/mnt/user/data/sourcecontrol"
+git_branch: main
+
+source_repos: [kaneworld, homelab, terraform, kaneworld-dev, scripts, ansible]
+
+# Safety net: refuse to mirror (with --delete) if a clone looks empty or broken.
+min_files:
+  kaneworld: 100
+  homelab: 100
+  terraform: 5
+  scripts: 100
+  ansible: 100
+  #kaneworld-dev: 1
+
+hub_host: cyborg.kane.mk
+
+# Mode of secret files on every host. Files are written by root into setgid dirs, so the group is repogroup:
+# 0640 lets murry (in repogroup) run local `docker compose`; use 0600 if only root should ever read them.
+secret_mode: "0640"
+# Plain file names the secrets job writes (used only to fix owner/mode on the hub before fan-out).
+secret_names: [".env", "cf-token", "acme.json"]

@@ -1,0 +1,170 @@
+---
+# repo_sync.yml  -  code only. Secrets are written by the separate secrets job and fanned out by secrets_push.yml.
+#
+#   Play 1 (hub)      git clone -> staging (destructive), then mirror staging -> /opt/repos with --delete
+#   Play 2 (all)      push /opt/repos from the hub to every docker host, then overlay into /home/murry/containers
+#
+# Dry run: turn on check mode in Semaphore. Do this the first time and after any change to the exclude lists.
+# (The git step only reports in check mode, so a dry run previews the mirror from the last real clone.)
+#
+# Assumptions: the Semaphore container mounts the hub's /opt/repos, repo_servers includes the hub,
+# and nothing else lives in /opt/repos on any host (everything under it is mirrored and deleted if absent on the hub).
+
+- name: Clone from source control on the hub and mirror into /opt/repos
+  hosts: cyborg.kane.mk
+  gather_facts: false
+  vars_files: [vars/repo_sync.yml]
+
+  tasks:
+    - name: Ensure staging directory exists
+      ansible.builtin.file:
+        path: "{{ staging_path }}/.rules"
+        state: directory
+        owner: semaphore
+        group: repogroup
+        mode: "0755"
+      become: true
+
+    # The rsync below runs on the hub, so the rule files must be there too.
+    - name: Copy rule files to the hub
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "{{ staging_path }}/.rules/{{ item }}"
+        mode: "0644"
+      loop: [repo_excludes.txt, secret_files.txt]
+      check_mode: false
+
+    # Staging holds nothing but clean checkouts (no secrets, no live data), so a hard reset is safe here.
+    # This is a clone of the committed branch: anything uncommitted on the Unraid working copy is NOT deployed.
+    - name: Clone/refresh each repo in staging (destructive)
+      ansible.builtin.git:
+        repo: "{{ git_ssh_base }}/{{ item }}"
+        dest: "{{ staging_path }}/{{ item }}"
+        version: "{{ git_branch }}"
+        update: true
+        force: true
+        accept_hostkey: true
+      loop: "{{ source_repos }}"
+      become: false
+
+    - name: Count files in each checkout
+      ansible.builtin.shell: >-
+        find "{{ staging_path }}/{{ item }}" -path '*/.git' -prune -o -type f -print | wc -l
+      register: file_counts
+      loop: "{{ source_repos }}"
+      changed_when: false
+      check_mode: false
+
+    - name: Refuse to mirror from an empty or broken checkout
+      ansible.builtin.assert:
+        that: (item.stdout | int) >= (min_files[item.item] | default(1))
+        fail_msg: "{{ item.item }}: only {{ item.stdout }} files after clone - not mirroring with --delete"
+        quiet: true
+      loop: "{{ file_counts.results }}"
+      loop_control:
+        label: "{{ item.item }}: {{ item.stdout }} files"
+
+    # Secrets and live data are in the exclude lists, so they are neither copied nor deleted on the hub.
+    - name: Mirror staging into /opt/repos
+      ansible.builtin.command:
+        argv: >-
+          {{
+            ['rsync', '-a', '--delete', '--chown=semaphore:repogroup',
+             '--chmod=D755,Fu+rw,Fg+r,Fo+r', '--exclude=/.rules',
+             '--exclude-from=' ~ staging_path ~ '/.rules/repo_excludes.txt',
+             '--exclude-from=' ~ staging_path ~ '/.rules/secret_files.txt']
+            + (['--dry-run', '--itemize-changes'] if ansible_check_mode else [])
+            + [staging_path ~ '/', repo_base_path ~ '/']
+          }}
+      become: true
+      check_mode: false
+      register: mirror
+      changed_when: mirror.rc == 0
+
+- name: Push /opt/repos from the hub to every docker host
+  hosts: repo_servers
+  gather_facts: false
+  vars_files: [vars/repo_sync.yml]
+  vars:
+    containers_base_path: /home/murry/containers
+    overlay_excludes: "{{ secret_names + ['dockhand_data'] }}"
+
+  tasks:
+    - name: Ensure repogroup exists
+      ansible.builtin.group:
+        name: repogroup
+        gid: 1004
+        state: present
+      become: true
+
+    - name: Add users to repogroup
+      ansible.builtin.user:
+        name: "{{ item }}"
+        groups: repogroup
+        append: true
+      loop: [murry, semaphore]
+      become: true
+
+    - name: Ensure base directory exists (setgid so new files inherit repogroup)
+      ansible.builtin.file:
+        path: "{{ dest_base_path }}"
+        state: directory
+        owner: semaphore
+        group: repogroup
+        mode: "2775"
+      become: true
+
+    # Everything under /opt/repos except secrets and live data. Secrets in the receiver's tree are
+    # protected from --delete because they are excluded. Never add --delete-excluded.
+    - name: Mirror /opt/repos from the hub (code, --delete)
+      ansible.posix.synchronize:
+        src: "{{ repo_base_path }}/"
+        dest: "{{ dest_base_path }}/"
+        delete: true
+        recursive: true
+        rsync_opts:
+          - "--inplace"
+          - "--exclude-from={{ playbook_dir }}/repo_excludes.txt"
+          - "--exclude-from={{ playbook_dir }}/secret_files.txt"
+      become: true
+      when: inventory_hostname != hub_host
+
+    # Repo files overwrite the matching live files under /home/murry/containers/<stack>.
+    # Nothing is deleted. --inplace keeps the inode so single-file mounts (traefik config.yml) stay live.
+    - name: Find live container directories on this host
+      ansible.builtin.find:
+        paths: "{{ containers_base_path }}"
+        file_type: directory
+        recurse: false
+      register: container_dirs
+
+    - name: Find kaneworld repo directories on this host
+      ansible.builtin.find:
+        paths: "{{ dest_base_path }}/kaneworld"
+        file_type: directory
+        recurse: false
+      register: repo_dirs
+
+    - name: Directories present in both locations
+      ansible.builtin.set_fact:
+        matched_containers: >-
+          {{
+            (container_dirs.files | map(attribute='path') | map('basename') | list)
+            | intersect(repo_dirs.files | map(attribute='path') | map('basename') | list)
+          }}
+
+    - name: Overlay matched repo directories onto the live container directories
+      ansible.builtin.command:
+        argv: >-
+          {{
+            ['rsync', '--chown=murry:murry', '-ar', '--inplace']
+            + (['--dry-run', '--itemize-changes'] if ansible_check_mode else [])
+            + (overlay_excludes | map('regex_replace', '^', '--exclude=') | list)
+            + [dest_base_path ~ '/kaneworld/' ~ item ~ '/', containers_base_path ~ '/' ~ item ~ '/']
+          }}
+      become: true
+      check_mode: false
+      loop: "{{ matched_containers }}"
+      loop_control:
+        label: "{{ item }}"
+      changed_when: true
