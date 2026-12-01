@@ -12,7 +12,7 @@ min_files:
   kaneworld: 100
   homelab: 100
   terraform: 5
-  scripts: 100
+  scripts: 50
   ansible: 100
   #kaneworld-dev: 1
 
