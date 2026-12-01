@@ -24,6 +24,7 @@
         group: repogroup
         mode: "0755"
       become: true
+      check_mode: false   # real even in a dry run: the copy below needs this folder to exist
 
     # The rsync below runs on the hub, so the rule files must be there too.
     - name: Copy rule files to the hub
@@ -55,14 +56,28 @@
       changed_when: false
       check_mode: false
 
+    - name: Work out which checkouts look empty or broken
+      ansible.builtin.set_fact:
+        # "ok:" is always present, so an all-good result is never an empty (null) string.
+        bad_checkouts: >-
+          ok:{% for r in file_counts.results %}{% if (r.stdout | int) < (min_files[r.item] | default(1)) %} {{ r.item }}({{ r.stdout }} files){% endif %}{% endfor %}
+
+    - name: Flag whether every checkout looks healthy
+      ansible.builtin.set_fact:
+        staging_ok: "{{ (file_counts.results | length) > 0 and ((bad_checkouts | trim) == 'ok:') }}"
+
     - name: Refuse to mirror from an empty or broken checkout
       ansible.builtin.assert:
-        that: (item.stdout | int) >= (min_files[item.item] | default(1))
-        fail_msg: "{{ item.item }}: only {{ item.stdout }} files after clone - not mirroring with --delete"
+        that: staging_ok | bool
+        fail_msg: "Not mirroring with --delete, too few files after clone:{{ bad_checkouts | replace('ok:', '') }}"
         quiet: true
-      loop: "{{ file_counts.results }}"
-      loop_control:
-        label: "{{ item.item }}: {{ item.stdout }} files"
+      when: not ansible_check_mode
+
+    # A dry run cannot clone, so on a first-ever run there is nothing to preview yet.
+    - name: Dry run - nothing to preview from yet
+      ansible.builtin.debug:
+        msg: "Skipping the mirror preview, staging is empty for:{{ bad_checkouts | replace('ok:', '') }}. Run once for real (or clone by hand) first."
+      when: ansible_check_mode and not (staging_ok | bool)
 
     # Secrets and live data are in the exclude lists, so they are neither copied nor deleted on the hub.
     - name: Mirror staging into /opt/repos
@@ -80,6 +95,14 @@
       check_mode: false
       register: mirror
       changed_when: mirror.rc == 0
+      when: staging_ok | bool
+
+    # Command output is hidden by default, so print what a dry run WOULD change.
+    # Lines starting with *deleting are files the --delete would remove.
+    - name: Dry run - what the mirror would change on the hub
+      ansible.builtin.debug:
+        msg: "{{ mirror.stdout_lines | default([]) }}"
+      when: ansible_check_mode and mirror is not skipped
 
 - name: Push /opt/repos from the hub to every docker host
   hosts: repo_servers
@@ -164,7 +187,16 @@
           }}
       become: true
       check_mode: false
+      register: overlay
       loop: "{{ matched_containers }}"
       loop_control:
         label: "{{ item }}"
       changed_when: true
+
+    - name: Dry run - what the overlay would change
+      ansible.builtin.debug:
+        msg: "{{ item.stdout_lines | default([]) }}"
+      loop: "{{ overlay.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: ansible_check_mode and item.stdout_lines | default([]) | length > 0
