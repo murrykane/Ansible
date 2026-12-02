@@ -160,12 +160,13 @@
       when: ansible_check_mode and not (staging_ok | bool)
 
     # Secrets and live data are in the exclude lists, so they are neither copied nor deleted on the hub.
+    # --chmod=D2775 matches the base directory (2775): the mirror also applies it to the top folder, so any other value flips it back and forth every run.
     - name: Mirror staging into /opt/repos
       ansible.builtin.command:
         argv: >-
           {{
-            ['rsync', '-a', '--delete', '--itemize-changes', '--chown=semaphore:repogroup',
-             '--chmod=D755,Fu+rw,Fg+r,Fo+r', '--exclude=/.rules',
+             ['rsync', '-a', '--delete', '--itemize-changes', '--chown=semaphore:repogroup',
+             '--chmod=D2775,Fu+rw,Fg+r,Fo+r', '--exclude=/.rules',
              '--exclude-from=' ~ staging_path ~ '/.rules/repo_excludes.txt',
              '--exclude-from=' ~ staging_path ~ '/.rules/secret_files.txt']
             + (['--dry-run'] if ansible_check_mode else [])
@@ -175,7 +176,7 @@
       check_mode: false
       register: mirror
       # "changed" only when a real file changed (folder-timestamp lines do not count)
-      changed_when: mirror.stdout_lines | reject('match', noise_re) | list | length > 0
+      changed_when: mirror.stdout_lines | reject('match', noise_re) | reject('match', '^cannot delete') | list | length > 0
       when: staging_ok | bool
 
     # set_fact: sorts rsync's output into counts for the Summary below.
