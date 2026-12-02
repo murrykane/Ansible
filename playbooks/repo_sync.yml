@@ -39,6 +39,7 @@
           - "'.f...p..... path'  = only the file's permissions were fixed"
           - "'*deleting   path'  = file REMOVED because it no longer exists in the source"
           - "'cd+++++++++ path'  = NEW folder created"
+          - "'cannot delete non-empty directory: path' = a folder that is no longer in git still holds protected files (secrets or live data), so it is left alone on purpose"
           - "Lines starting '.d..t' (a folder's timestamp changed) are hidden, they mean nothing."
       run_once: true
       when: show_lines
@@ -169,8 +170,12 @@
     - name: "Summary: sort the hub mirror output"
       ansible.builtin.set_fact:
         mirror_lines: "{{ mirror.stdout_lines | reject('match', noise_re) | list }}"
-        mirror_new: >-
+        mirror_newf: >-
           {{ mirror.stdout_lines | select('match', '^>f\+{9}') | list | length }}
+        mirror_upd: >-
+          {{ mirror.stdout_lines | select('match', '^[>.<]f(?!\+{9})') | list | length }}
+        mirror_newd: >-
+          {{ mirror.stdout_lines | select('match', '^cd\+{9}') | list | length }}
         mirror_del: >-
           {{ mirror.stdout_lines | select('match', '^\*deleting') | list | length }}
       when: mirror is not skipped
@@ -178,9 +183,8 @@
     - name: "Summary: what the hub mirror {{ 'WOULD change' if ansible_check_mode else 'changed' }}"
       ansible.builtin.debug:
         msg: >-
-          {{ ['Hub ' ~ repo_base_path ~ ': ' ~ (mirror_new | string) ~ ' new files, '
-              ~ ((mirror_lines | length) - (mirror_new | int) - (mirror_del | int)) | string ~ ' updated or other, '
-              ~ (mirror_del | string) ~ ' deleted']
+          {{ ['Hub ' ~ repo_base_path ~ ': ' ~ (mirror_newf | string) ~ ' new files, ' ~ (mirror_upd | string) ~ ' updated files, '
+              ~ (mirror_newd | string) ~ ' new folders, ' ~ (mirror_del | string) ~ ' deleted']
              + (mirror_lines[:max_lines | int] if show_lines else [])
              + (['... and ' ~ ((mirror_lines | length) - (max_lines | int)) | string ~ ' more (all of them are in the full log)']
                 if show_lines and (mirror_lines | length) > (max_lines | int) else []) }}
@@ -296,20 +300,23 @@
     - name: "Summary: sort this host's results"
       ansible.builtin.set_fact:
         push_lines: "{{ (push.stdout_lines | default([])) | reject('match', noise_re) | list }}"
+        push_newf: >-
+          {{ (push.stdout_lines | default([])) | select('match', '^>f\+{9}') | list | length }}
+        push_upd: >-
+          {{ (push.stdout_lines | default([])) | select('match', '^[>.<]f(?!\+{9})') | list | length }}
+        push_newd: >-
+          {{ (push.stdout_lines | default([])) | select('match', '^cd\+{9}') | list | length }}
         push_del: >-
           {{ (push.stdout_lines | default([])) | select('match', '^\*deleting') | list | length }}
-        push_new: >-
-          {{ (push.stdout_lines | default([])) | select('match', '^>f\+{9}') | list | length }}
         overlay_changed: "{{ overlay.results | default([]) | selectattr('changed') | map(attribute='item') | list }}"
 
     - name: "Summary: {{ inventory_hostname }}"
       ansible.builtin.debug:
         msg: >-
           {{ [ (('HUB - nothing to push, it already holds the files') if inventory_hostname == hub_host else
-                ('Push from hub: ' ~ (push_new | string) ~ ' new, '
-                 ~ ((push_lines | length) - (push_new | int) - (push_del | int)) | string ~ ' updated or other, '
-                 ~ (push_del | string) ~ ' deleted')),
+                ('Push from hub: ' ~ (push_newf | string) ~ ' new files, ' ~ (push_upd | string) ~ ' updated files, '
+                 ~ (push_newd | string) ~ ' new folders, ' ~ (push_del | string) ~ ' deleted')),
               'Overlay: ' ~ (matched_containers | length | string) ~ ' stack folder(s) exist in both /opt/repos/kaneworld and ' ~ containers_base_path
                 ~ (' (' ~ (matched_containers | join(', ')) ~ ')' if show_lines and matched_containers else ''),
-              'Overlay changed files in: ' ~ ((overlay_changed | join(', ')) if overlay_changed else 'no stack (already up to date)') ]
+              'Overlay changed something in: ' ~ ((overlay_changed | join(', ')) if overlay_changed else 'no stack (already up to date)') ]
              + (push_lines[:max_lines | int] if show_lines else []) }}
