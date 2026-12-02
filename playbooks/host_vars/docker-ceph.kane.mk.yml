@@ -11,10 +11,12 @@ infisical_containers:
   - project: mariadb-prod-1
     path: /mariadb-prod-1
     env: prod
-  - project: postgres-prod-1       # once you fix the compose label
+  - project: postgres-prod-1     
     path: /postgres-prod-1
     env: prod
-
+  - project: postgres-prod-2    
+    path: /postgres-prod-2
+    env: prod
 
 # apt.yml: this host runs the shared Postgres (Semaphore's database lives here),
 # so it is never rebooted mid-run. A reboot is scheduled N minutes after the run
