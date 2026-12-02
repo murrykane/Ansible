@@ -26,7 +26,7 @@
   any_errors_fatal: true   # if the hub step fails, stop everything: never push a half-updated hub to the hosts
   vars_files: [vars/repo_sync.yml]
   vars:
-    noise_re: '^\.d\.\.t'                                   # rsync lines meaning only "a folder's timestamp changed"
+    noise_re: '^\.d'                                   # rsync lines meaning only "a folder's timestamp/permissions/group changed" (new folders are cd+++, so still shown)
     show_lines: "{{ show_details | default(true) | bool }}"  # show per-file lists in the Report tasks
     max_lines: 60                                           # cap each list so the log stays readable
 
@@ -40,7 +40,7 @@
           - "'*deleting   path'  = file REMOVED because it no longer exists in the source"
           - "'cd+++++++++ path'  = NEW folder created"
           - "'cannot delete non-empty directory: path' = a folder that is no longer in git still holds protected files (secrets or live data), so it is left alone on purpose"
-          - "Lines starting '.d..t' (a folder's timestamp changed) are hidden, they mean nothing."
+          - "Lines starting '.d' (a folder whose timestamp, permissions or group changed) are hidden, they mean nothing."
       run_once: true
       when: show_lines
 
@@ -53,6 +53,18 @@
           - "3. Mirror {{ staging_path }} into {{ repo_base_path }} on {{ inventory_hostname }} (the hub), deleting what is no longer in git"
           - "4. Push {{ repo_base_path }} to the other {{ (groups['repo_servers'] | length) - 1 }} hosts, then overlay repo files into /home/murry/containers"
           - "Never copied and never deleted (secrets and live data): see repo_excludes.txt and secret_files.txt"
+
+    # The mirror copies the staging folder's own owner/mode onto the destination folder, so the two must match
+    # the base directory settings below (2775 semaphore:repogroup) or they flip back and forth every run.
+    - name: Ensure staging root has the same owner/mode as the base directory
+      ansible.builtin.file:
+        path: "{{ staging_path }}"
+        state: directory
+        owner: semaphore
+        group: repogroup
+        mode: "2775"
+      become: true
+      check_mode: false
 
     - name: Ensure staging directory exists
       ansible.builtin.file:
@@ -197,7 +209,7 @@
   vars:
     containers_base_path: /home/murry/containers
     overlay_excludes: "{{ secret_names + ['dockhand_data'] }}"
-    noise_re: '^\.d\.\.t'
+    noise_re: '^\.d'
     show_lines: "{{ show_details | default(true) | bool }}"
     max_lines: 40
 
@@ -286,15 +298,15 @@
       loop_control:
         label: "{{ item }}"
       # "changed" only when a file really changed. Lines like ".d..t......" are directory-timestamp noise.
-      changed_when: overlay.stdout_lines | reject('match', '^\.d\.\.t') | list | length > 0
+      changed_when: overlay.stdout_lines | reject('match', '^\.d') | list | length > 0
 
     - name: What the overlay changed (or would change)
       ansible.builtin.debug:
-        msg: "{{ item.stdout_lines | reject('match', '^\\.d\\.\\.t') | list }}"
+        msg: "{{ item.stdout_lines | reject('match', '^\\.d') | list }}"
       loop: "{{ overlay.results | default([]) }}"
       loop_control:
         label: "{{ item.item }}"
-      when: show_lines and (item.stdout_lines | default([]) | reject('match', '^\.d\.\.t') | list | length > 0)
+      when: show_lines and (item.stdout_lines | default([]) | reject('match', '^\.d') | list | length > 0)
 
     # set_fact: sorts this host's push output into counts for the Summary below.
     - name: "Summary: sort this host's results"
