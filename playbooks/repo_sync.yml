@@ -4,19 +4,55 @@
 #   Play 1 (hub)      git clone -> staging (destructive), then mirror staging -> /opt/repos with --delete
 #   Play 2 (all)      push /opt/repos from the hub to every docker host, then overlay into /home/murry/containers
 #
-# Dry run: turn on check mode in Semaphore. Do this the first time and after any change to the exclude lists.
-# (The git step only reports in check mode, so a dry run previews the mirror from the last real clone.)
+# Dry run: turn on check mode in Semaphore (CLI args ["--check","--diff"]). Do this the first time and after
+# any change to the exclude lists. The git step only reports in check mode, so a dry run previews the mirror
+# from the last real clone.
 #
 # Assumptions: the Semaphore container mounts the hub's /opt/repos, repo_servers includes the hub,
 # and nothing else lives in /opt/repos on any host (everything under it is mirrored and deleted if absent on the hub).
+#
+# READING THE OUTPUT
+#   Tasks named "Report: ..." / "Summary: ..." / "Plan: ..." only PRINT information; they change nothing.
+#   Quiet mode: pass the extra variable  show_details=false  to hide the per-file lists (counts still print).
+#   Ansible words used below:
+#     set_fact  = save a value in a named variable so later tasks (and the Report tasks) can use it
+#     register  = save a task's result in a variable
+#     debug     = print a message
+#     check mode = Semaphore's "dry run": tasks report what WOULD change but change nothing
 
 - name: Clone from source control on the hub and mirror into /opt/repos
   hosts: cyborg.kane.mk
   gather_facts: false
   any_errors_fatal: true   # if the hub step fails, stop everything: never push a half-updated hub to the hosts
   vars_files: [vars/repo_sync.yml]
+  vars:
+    noise_re: '^\.d\.\.t'                                   # rsync lines meaning only "a folder's timestamp changed"
+    show_lines: "{{ show_details | default(true) | bool }}"  # show per-file lists in the Report tasks
+    max_lines: 60                                           # cap each list so the log stays readable
 
   tasks:
+    - name: "Legend: how to read the rsync lines below"
+      ansible.builtin.debug:
+        msg:
+          - "'>f+++++++++ path'  = NEW file copied"
+          - "'>f.st...... path'  = existing file UPDATED (s = size changed, t = time changed)"
+          - "'.f...p..... path'  = only the file's permissions were fixed"
+          - "'*deleting   path'  = file REMOVED because it no longer exists in the source"
+          - "'cd+++++++++ path'  = NEW folder created"
+          - "Lines starting '.d..t' (a folder's timestamp changed) are hidden, they mean nothing."
+      run_once: true
+      when: show_lines
+
+    - name: "Plan: what this run will do"
+      ansible.builtin.debug:
+        msg:
+          - "MODE: {{ 'DRY RUN (check mode) - nothing is changed' if ansible_check_mode else 'REAL RUN - files WILL be changed' }}"
+          - "1. Clone these repos from {{ git_ssh_base }} (branch {{ git_branch }}) into {{ staging_path }}: {{ source_repos | join(', ') }}"
+          - "2. Refuse to continue if any clone has fewer files than its minimum: {{ min_files | default({}) }}"
+          - "3. Mirror {{ staging_path }} into {{ repo_base_path }} on {{ inventory_hostname }} (the hub), deleting what is no longer in git"
+          - "4. Push {{ repo_base_path }} to the other {{ (groups['repo_servers'] | length) - 1 }} hosts, then overlay repo files into /home/murry/containers"
+          - "Never copied and never deleted (secrets and live data): see repo_excludes.txt and secret_files.txt"
+
     - name: Ensure staging directory exists
       ansible.builtin.file:
         path: "{{ staging_path }}/.rules"
@@ -46,11 +82,22 @@
         update: true
         force: true
         accept_hostkey: true
+      register: clone
       loop: "{{ source_repos }}"
       # Must run as semaphore (its SSH key reaches Unraid), not root. The inventory sets ansible_become: true,
       # and a variable beats the "become: false" keyword, so override the variable itself.
       vars:
         ansible_become: false
+
+    - name: "Report: which commit each checkout is on"
+      ansible.builtin.debug:
+        msg: >-
+          {{ item.item }}: {{ 'UPDATED' if item.changed else 'already current' }}
+          ({{ (item.before | default('', true) | string)[:8] or 'not cloned yet' }} ->
+          {{ (item.after | default('', true) | string)[:8] or 'unknown' }})
+      loop: "{{ clone.results }}"
+      loop_control:
+        label: "{{ item.item }}"
 
     - name: Count files in each checkout
       ansible.builtin.shell: >-
@@ -60,15 +107,31 @@
       changed_when: false
       check_mode: false
 
+    - name: "Report: file count per checkout against its minimum"
+      ansible.builtin.debug:
+        msg: >-
+          {{ item.item }}: {{ item.stdout }} files (minimum {{ min_files[item.item] | default(1) }}) ->
+          {{ 'OK' if (item.stdout | int) >= (min_files[item.item] | default(1)) else 'TOO FEW - will not mirror' }}
+      loop: "{{ file_counts.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    # set_fact: saves 'bad_checkouts' for the next tasks. It reads "ok:" followed by the name of every
+    # checkout below its minimum, so "ok:" on its own means every checkout is fine.
     - name: Work out which checkouts look empty or broken
       ansible.builtin.set_fact:
         # "ok:" is always present, so an all-good result is never an empty (null) string.
         bad_checkouts: >-
           ok:{% for r in file_counts.results %}{% if (r.stdout | int) < (min_files[r.item] | default(1)) %} {{ r.item }}({{ r.stdout }} files){% endif %}{% endfor %}
 
+    # set_fact: saves 'staging_ok' (true/false). The mirror and the assert below depend on it.
     - name: Flag whether every checkout looks healthy
       ansible.builtin.set_fact:
         staging_ok: "{{ (file_counts.results | length) > 0 and ((bad_checkouts | trim) == 'ok:') }}"
+
+    - name: "Report: decision"
+      ansible.builtin.debug:
+        msg: "staging_ok = {{ staging_ok }} -> the hub mirror will {{ 'RUN' if staging_ok | bool else 'NOT run (a checkout is too small)' }}"
 
     - name: Refuse to mirror from an empty or broken checkout
       ansible.builtin.assert:
@@ -88,25 +151,40 @@
       ansible.builtin.command:
         argv: >-
           {{
-            ['rsync', '-a', '--delete', '--chown=semaphore:repogroup',
+            ['rsync', '-a', '--delete', '--itemize-changes', '--chown=semaphore:repogroup',
              '--chmod=D755,Fu+rw,Fg+r,Fo+r', '--exclude=/.rules',
              '--exclude-from=' ~ staging_path ~ '/.rules/repo_excludes.txt',
              '--exclude-from=' ~ staging_path ~ '/.rules/secret_files.txt']
-            + (['--dry-run', '--itemize-changes'] if ansible_check_mode else [])
+            + (['--dry-run'] if ansible_check_mode else [])
             + [staging_path ~ '/', repo_base_path ~ '/']
           }}
       become: true
       check_mode: false
       register: mirror
-      changed_when: mirror.rc == 0
+      # "changed" only when a real file changed (folder-timestamp lines do not count)
+      changed_when: mirror.stdout_lines | reject('match', noise_re) | list | length > 0
       when: staging_ok | bool
 
-    # Command output is hidden by default, so print what a dry run WOULD change.
-    # Lines starting with *deleting are files the --delete would remove.
-    - name: Dry run - what the mirror would change on the hub
+    # set_fact: sorts rsync's output into counts for the Summary below.
+    - name: "Summary: sort the hub mirror output"
+      ansible.builtin.set_fact:
+        mirror_lines: "{{ mirror.stdout_lines | reject('match', noise_re) | list }}"
+        mirror_new: >-
+          {{ mirror.stdout_lines | select('match', '^>f\+{9}') | list | length }}
+        mirror_del: >-
+          {{ mirror.stdout_lines | select('match', '^\*deleting') | list | length }}
+      when: mirror is not skipped
+
+    - name: "Summary: what the hub mirror {{ 'WOULD change' if ansible_check_mode else 'changed' }}"
       ansible.builtin.debug:
-        msg: "{{ mirror.stdout_lines | default([]) }}"
-      when: ansible_check_mode and mirror is not skipped
+        msg: >-
+          {{ ['Hub ' ~ repo_base_path ~ ': ' ~ (mirror_new | string) ~ ' new files, '
+              ~ ((mirror_lines | length) - (mirror_new | int) - (mirror_del | int)) | string ~ ' updated or other, '
+              ~ (mirror_del | string) ~ ' deleted']
+             + (mirror_lines[:max_lines | int] if show_lines else [])
+             + (['... and ' ~ ((mirror_lines | length) - (max_lines | int)) | string ~ ' more (all of them are in the full log)']
+                if show_lines and (mirror_lines | length) > (max_lines | int) else []) }}
+      when: mirror is not skipped
 
 - name: Push /opt/repos from the hub to every docker host
   hosts: repo_servers
@@ -115,6 +193,9 @@
   vars:
     containers_base_path: /home/murry/containers
     overlay_excludes: "{{ secret_names + ['dockhand_data'] }}"
+    noise_re: '^\.d\.\.t'
+    show_lines: "{{ show_details | default(true) | bool }}"
+    max_lines: 40
 
   tasks:
     - name: Ensure repogroup exists
@@ -155,6 +236,7 @@
           - "--exclude-from={{ playbook_dir }}/repo_excludes.txt"
           - "--exclude-from={{ playbook_dir }}/secret_files.txt"
       become: true
+      register: push
       when: inventory_hostname != hub_host
 
     # Repo files overwrite the matching live files under /home/murry/containers/<stack>.
@@ -173,6 +255,8 @@
         recurse: false
       register: repo_dirs
 
+    # set_fact: saves 'matched_containers' = stack folders that exist BOTH in /opt/repos/kaneworld and in
+    # /home/murry/containers on this host. Only these get the overlay.
     - name: Directories present in both locations
       ansible.builtin.set_fact:
         matched_containers: >-
@@ -186,7 +270,8 @@
         argv: >-
           {{
             ['rsync', '--chown=murry:murry', '-ar', '--inplace']
-            + (['--dry-run', '--itemize-changes'] if ansible_check_mode else [])
+            + ['--itemize-changes']
+            + (['--dry-run'] if ansible_check_mode else [])
             + (overlay_excludes | map('regex_replace', '^', '--exclude=') | list)
             + [dest_base_path ~ '/kaneworld/' ~ item ~ '/', containers_base_path ~ '/' ~ item ~ '/']
           }}
@@ -196,12 +281,35 @@
       loop: "{{ matched_containers }}"
       loop_control:
         label: "{{ item }}"
-      changed_when: true
+      # "changed" only when a file really changed. Lines like ".d..t......" are directory-timestamp noise.
+      changed_when: overlay.stdout_lines | reject('match', '^\.d\.\.t') | list | length > 0
 
-    - name: Dry run - what the overlay would change
+    - name: What the overlay changed (or would change)
       ansible.builtin.debug:
-        msg: "{{ item.stdout_lines | default([]) }}"
+        msg: "{{ item.stdout_lines | reject('match', '^\\.d\\.\\.t') | list }}"
       loop: "{{ overlay.results | default([]) }}"
       loop_control:
         label: "{{ item.item }}"
-      when: ansible_check_mode and item.stdout_lines | default([]) | length > 0
+      when: show_lines and (item.stdout_lines | default([]) | reject('match', '^\.d\.\.t') | list | length > 0)
+
+    # set_fact: sorts this host's push output into counts for the Summary below.
+    - name: "Summary: sort this host's results"
+      ansible.builtin.set_fact:
+        push_lines: "{{ (push.stdout_lines | default([])) | reject('match', noise_re) | list }}"
+        push_del: >-
+          {{ (push.stdout_lines | default([])) | select('match', '^\*deleting') | list | length }}
+        push_new: >-
+          {{ (push.stdout_lines | default([])) | select('match', '^>f\+{9}') | list | length }}
+        overlay_changed: "{{ overlay.results | default([]) | selectattr('changed') | map(attribute='item') | list }}"
+
+    - name: "Summary: {{ inventory_hostname }}"
+      ansible.builtin.debug:
+        msg: >-
+          {{ [ (('HUB - nothing to push, it already holds the files') if inventory_hostname == hub_host else
+                ('Push from hub: ' ~ (push_new | string) ~ ' new, '
+                 ~ ((push_lines | length) - (push_new | int) - (push_del | int)) | string ~ ' updated or other, '
+                 ~ (push_del | string) ~ ' deleted')),
+              'Overlay: ' ~ (matched_containers | length | string) ~ ' stack folder(s) exist in both /opt/repos/kaneworld and ' ~ containers_base_path
+                ~ (' (' ~ (matched_containers | join(', ')) ~ ')' if show_lines and matched_containers else ''),
+              'Overlay changed files in: ' ~ ((overlay_changed | join(', ')) if overlay_changed else 'no stack (already up to date)') ]
+             + (push_lines[:max_lines | int] if show_lines else []) }}
