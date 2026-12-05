@@ -378,3 +378,6 @@ records:
   - zone: local.kaneworld.org
     name: firefly-import
     ip: auth.kane.mk
+  - zone: local.kaneworld.org
+    name: slzb-mr4u
+    ip: mkserver.kane.mk
