@@ -9,6 +9,9 @@
 #   target_stacks   limit the overlay (Play 3) to these stacks. Empty = every stack that exists on the host.
 #                   The /opt/repos mirror (Plays 1-2) always covers the whole tree: rsync only sends what changed.
 #
+# Folders that live outside git (protected_dirs in vars/cd_deploy.yml, e.g. certs) are NEVER deleted. The hub copy is the
+# source of truth: it is hardened on the hub, then copied to every host with the same owner/modes as .env.
+#
 # Two rsync passes keep secrets separate from code:
 #   code pass     --delete, secrets and live data excluded (so they are neither sent nor deleted)
 #   secrets pass  .env and cf-token only, mode {{ secret_mode }}, no delete
@@ -16,7 +19,6 @@
 # Assumptions (same as repo_sync.yml): the Semaphore container mounts the hub's /opt/repos,
 # repogroup (gid 1004) and the semaphore/murry users already exist on every host, {{ dest_base_path }} exists there.
 # Dry run: add CLI args ["--check","--diff"] in Semaphore.
-
 
 - name: CD 3a - staging to /opt/repos on the hub
   hosts: cyborg.kane.mk
@@ -26,8 +28,6 @@
   vars:
     src: "{{ staging_path }}/{{ source_repo }}/"
     dest: "{{ repo_base_path }}/{{ source_repo }}/"
-    code_excludes: "{{ (never_push + secret_names + live_data_excludes) | map('regex_replace', '^', '--exclude=') | list }}"
-    secret_includes: "{{ distributed_secret_names | map('regex_replace', '^', '--include=') | list }}"
 
   tasks:
     - name: Ensure hub destination exists
@@ -71,23 +71,49 @@
       register: secret_pass
       changed_when: secret_pass.stdout_lines | reject('match', '^\.d') | list | length > 0
 
+    # Folders that live outside git (certs). The code pass above excludes them, so --delete never touches them.
+    - name: Check which protected folders exist on the hub
+      ansible.builtin.stat:
+        path: "{{ dest }}{{ item }}"
+      register: protected_stat
+      loop: "{{ protected_dirs }}"
+
+    - name: Remember which protected folders the hub has (used by the host push below)
+      ansible.builtin.set_fact:
+        hub_protected: "{{ protected_stat.results | selectattr('stat.exists') | selectattr('stat.isdir') | map(attribute='item') | list }}"
+
+    - name: WARNING - protected folders missing on the hub
+      ansible.builtin.debug:
+        msg: "{{ dest }}{{ item }} does not exist on the hub, so nothing will be copied to the hosts for it. Restore it on the hub first."
+      loop: "{{ protected_dirs | difference(hub_protected) }}"
+
+    # Same hardening as .env: secret_owner:secret_group, files secret_mode, folders protected_dir_mode.
+    # Prints (and counts as changed) only the paths it had to fix.
+    - name: Harden protected folders on the hub
+      ansible.builtin.shell: |
+        set -e
+        p="{{ dest }}{{ item }}"
+        find "$p" \( ! -user {{ secret_owner }} -o ! -group {{ secret_group }} \) -print -exec chown {{ secret_owner }}:{{ secret_group }} {} +
+        find "$p" -type d ! -perm {{ protected_dir_mode }} -print -exec chmod {{ protected_dir_mode }} {} +
+        find "$p" -type f ! -perm {{ secret_mode }} -print -exec chmod {{ secret_mode }} {} +
+      become: true
+      register: hub_harden
+      changed_when: hub_harden.stdout | trim | length > 0
+      loop: "{{ hub_protected }}"
 
     - name: Summary
       ansible.builtin.debug:
         msg:
+          - "Protected folders on the hub: {{ hub_protected }}"
           - "Code pass: {{ code_pass.stdout_lines | reject('match', '^\\.d') | list | length }} change line(s)"
           - "Secrets pass: {{ secret_pass.stdout_lines | reject('match', '^\\.d') | list | length }} change line(s)"
-          - "First 40 code changes:"
-          - "{{ (code_pass.stdout_lines | reject('match', '^\\.d') | list)[:40] }}"
-
+          - "{{ code_pass.stdout_lines | reject('match', '^\\.d') | list | first(40) }}"
 
 - name: CD 3b - push /opt/repos from the hub to the other docker hosts
   hosts: repo_servers:!cyborg.kane.mk
   gather_facts: false
   vars_files: [vars/cd_deploy.yml]
   vars:
-    code_excludes: "{{ (never_push + secret_names + live_data_excludes) | map('regex_replace', '^', '--exclude=') | list }}"
-    secret_includes: "{{ distributed_secret_names | map('regex_replace', '^', '--include=') | list }}"
 
   tasks:
     - name: Mirror code from the hub
@@ -111,9 +137,25 @@
       become: true
       register: secret_push
 
+    # certs etc: hub -> host, same owner/modes as .env. No --delete, so nothing already on the host is ever removed.
+    - name: Copy protected folders from the hub (never deletes on the host)
+      ansible.posix.synchronize:
+        src: "{{ repo_base_path }}/{{ source_repo }}/{{ item }}/"
+        dest: "{{ dest_base_path }}/{{ source_repo }}/{{ item }}/"
+        recursive: true
+        delay_updates: false
+        rsync_opts:
+          - "--inplace"
+          - "--itemize-changes"
+          - "--chown={{ secret_owner }}:{{ secret_group }}"
+          - "--chmod=D{{ protected_dir_mode }},F{{ secret_mode | regex_replace('^0', '') }}"
+      become: true
+      register: protected_push
+      loop: "{{ hostvars[hub_host].hub_protected | default([]) }}"
+
     - name: Summary
       ansible.builtin.debug:
-        msg: "{{ inventory_hostname }}: code {{ code_push.stdout_lines | default([]) | reject('match', '^\\.d') | list | length }} line(s), secrets {{ secret_push.stdout_lines | default([]) | reject('match', '^\\.d') | list | length }} line(s)"
+        msg: "{{ inventory_hostname }}: code {{ code_push.stdout_lines | default([]) | reject('match', '^\\.d') | list | length }} line(s), secrets {{ secret_push.stdout_lines | default([]) | reject('match', '^\\.d') | list | length }} line(s), protected folders {{ hostvars[hub_host].hub_protected | default([]) }}"
 
 - name: CD 3c - overlay into /home/murry/containers on the host that runs each stack
   hosts: repo_servers
@@ -144,6 +186,7 @@
           {{
             (container_dirs.files | map(attribute='path') | map('basename') | list)
             | intersect(repo_dirs.files | map(attribute='path') | map('basename') | list)
+            | difference(protected_dirs)
           }}
 
     - name: Narrow to the requested stacks
