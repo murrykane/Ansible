@@ -39,10 +39,29 @@ secret_mode: "0640"
 secret_owner: semaphore
 secret_group: repogroup
 
+# Top-level folders under {{ source_repo }} that live OUTSIDE git (Docker TLS certs for Dockhand/Homepage/Uptime Kuma).
+# The copy on the hub ({{ repo_base_path }}/{{ source_repo }}/<folder>) is the source of truth. For each one cd_3:
+#   - never deletes it on any host (the code pass excludes it, so --delete cannot touch it)
+#   - hardens it on the hub: owner/group secret_owner:secret_group, files secret_mode, folders protected_dir_mode
+#   - copies it from the hub to every other host with the same ownership/modes, without deleting anything there
+#   - skips it in the /home/murry/containers overlay (it is not a stack)
+# To change a cert: replace the file under the hub's folder, then run cd_3 (or the whole pipeline).
+protected_dirs: [certs]
+protected_dir_mode: "2750"   # folders: owner+group only, setgid so new files inherit repogroup. Files use secret_mode.
+
 # Folders/files that never go to the hosts.
-never_push: [".git", ".gitignore", "README.md", "/.github", "/.gitleaks*"]
+# Same meaning as your old repo_excludes.txt: not sent, and (because excluded) never deleted on any receiver.
+# Plain names match at any depth. A leading / anchors at the repo root (/opt/repos/kaneworld), so "/retired/" is that folder only.
+never_push: [".git", ".gitignore", ".gitleaks.toml", "README.md", "/.github", "/retired/"]
 # Live data inside stack folders. Never overwritten or deleted by the overlay.
 live_data_excludes: ["dockhand_data"]
+
+# rsync arguments shared by cd_3 (defined once so every play uses the same rules).
+# --exclude=/certs is anchored to the transfer root, so it protects only the top-level folder from --delete.
+code_excludes: >-
+  {{ ((never_push + secret_names + live_data_excludes) | map('regex_replace', '^', '--exclude=') | list)
+     + (protected_dirs | map('regex_replace', '^', '--exclude=/') | list) }}
+secret_includes: "{{ distributed_secret_names | map('regex_replace', '^', '--include=') | list }}"
 
 # Parallel Infisical exports in cd_2.
 export_parallel: 8
