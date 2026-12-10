@@ -15,7 +15,6 @@
   any_errors_fatal: true
   vars_files: [vars/cd_deploy.yml]
   vars:
-    cd_targets: "{{ target_stacks | default([]) }}"
     cd_version: "{{ (git_sha | default('', true)) or git_branch }}"
 
   tasks:
