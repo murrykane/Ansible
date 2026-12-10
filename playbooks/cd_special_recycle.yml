@@ -1,0 +1,98 @@
+---
+# cd_special_recycle.yml - the ONE playbook for recycling containers outside the normal n8n flow.
+#
+# Use for: self-managed stacks (dockhand-prod-1, postgres-prod-1), the stack n8n itself runs in,
+# Unraid/QNAP compose stacks, or anything Dockhand can't reach. NOT called by n8n. Run it from Semaphore by hand
+# (add a survey or pass extra vars).
+#
+# Extra vars:
+#   target_host   REQUIRED  inventory host (or group) to run on, e.g. cyborg.kane.mk
+#   stacks        REQUIRED  list of stack folder names, recycled in the order given (put databases first)
+#   action        up (default) | restart | recreate | down_up
+#                   up        docker compose up -d                       (applies changed compose/.env)
+#                   restart   docker compose restart                     (no config reload)
+#                   recreate  docker compose up -d --force-recreate
+#                   down_up   docker compose down, then up -d            (outage; use deliberately)
+#   pull          false (default). true = docker compose pull first.
+#   compose_root  folder that holds the stack folders on that host. Default /opt/repos/kaneworld
+#                 (Dockhand's compose source). Use /home/murry/containers for stacks run from live dirs.
+#   dry_run       false (default). true = only print what would run.
+#
+# Example: {"target_host":"cyborg.kane.mk","stacks":["dockhand-prod-1"],"action":"up","pull":true}
+
+- name: Special-case container recycle
+  hosts: "{{ target_host | default('') }}"
+  gather_facts: false
+  vars:
+    sp_stacks: "{{ stacks | default([]) }}"
+    sp_action: "{{ action | default('up') }}"
+    sp_pull: "{{ pull | default(false) | bool }}"
+    sp_root: "{{ compose_root | default('/opt/repos/kaneworld') }}"
+    sp_dry: "{{ dry_run | default(false) | bool }}"
+    sp_docker: "{{ docker_bin | default('docker') }}"
+
+  tasks:
+    - name: Check inputs
+      ansible.builtin.assert:
+        that:
+          - sp_stacks | length > 0
+          - sp_action in ['up', 'restart', 'recreate', 'down_up']
+        fail_msg: "Pass extra vars: target_host, stacks (list), optional action (up|restart|recreate|down_up), pull, compose_root, dry_run"
+        quiet: true
+      run_once: true
+
+    - name: Check each stack folder exists on this host
+      ansible.builtin.stat:
+        path: "{{ sp_root }}/{{ item }}"
+      register: dirs
+      loop: "{{ sp_stacks }}"
+
+    - name: Fail early if a folder is missing
+      ansible.builtin.assert:
+        that: item.stat.exists and item.stat.isdir
+        fail_msg: "{{ sp_root }}/{{ item.item }} does not exist on {{ inventory_hostname }}"
+        quiet: true
+      loop: "{{ dirs.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Plan
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: {{ sp_action }}{{ ' (after pull)' if sp_pull else '' }} for {{ sp_stacks }} in {{ sp_root }}{{ ' - DRY RUN' if sp_dry else '' }}"
+
+    - name: Pull images
+      ansible.builtin.command:
+        cmd: "{{ sp_docker }} compose pull"
+        chdir: "{{ sp_root }}/{{ item }}"
+      become: true
+      loop: "{{ sp_stacks }}"
+      when: sp_pull and not sp_dry
+      changed_when: true
+
+    - name: Down (down_up only)
+      ansible.builtin.command:
+        cmd: "{{ sp_docker }} compose down"
+        chdir: "{{ sp_root }}/{{ item }}"
+      become: true
+      loop: "{{ sp_stacks | reverse | list }}"
+      when: sp_action == 'down_up' and not sp_dry
+      changed_when: true
+
+    - name: Recycle stacks in the given order
+      ansible.builtin.command:
+        argv: >-
+          {{
+            [sp_docker, 'compose']
+            + (['restart'] if sp_action == 'restart'
+               else ['up', '-d'] + (['--force-recreate'] if sp_action == 'recreate' else []))
+          }}
+        chdir: "{{ sp_root }}/{{ item }}"
+      become: true
+      loop: "{{ sp_stacks }}"
+      register: recycled
+      when: not sp_dry
+      changed_when: true
+
+    - name: Summary
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: {{ 'would run' if sp_dry else 'ran' }} {{ sp_action }} for {{ sp_stacks }}"

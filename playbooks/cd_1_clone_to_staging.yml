@@ -1,0 +1,80 @@
+---
+# cd_1_clone_to_staging.yml - step 1 of the V2 pipeline.
+#
+# Clones the GitHub repo into a staging folder on the hub (cyborg). Nothing else.
+# Extra vars (all optional):
+#   git_sha        exact commit to check out (n8n passes the pushed SHA). Default: tip of {{ git_branch }}.
+#   target_stacks  list of stack folders that MUST exist in the clone. Empty = no check.
+#
+# Replaces the old Unraid -> cyborg rsync. Anything not committed to GitHub is NOT deployed.
+# Runs as the semaphore user (its SSH key must have read access to the GitHub repo).
+
+- name: CD 1 - clone GitHub into staging on the hub
+  hosts: cyborg.kane.mk
+  gather_facts: false
+  any_errors_fatal: true
+  vars_files: [vars/cd_deploy.yml]
+  vars:
+    cd_targets: "{{ target_stacks | default([]) }}"
+    cd_version: "{{ (git_sha | default('', true)) or git_branch }}"
+
+  tasks:
+    - name: Plan
+      ansible.builtin.debug:
+        msg:
+          - "Clone {{ git_ssh_base }}/{{ source_repo }} @ {{ cd_version }} -> {{ staging_path }}/{{ source_repo }}"
+          - "Target stacks: {{ cd_targets if cd_targets | length > 0 else 'all' }}"
+
+    - name: Ensure staging root exists
+      ansible.builtin.file:
+        path: "{{ staging_path }}"
+        state: directory
+        owner: semaphore
+        group: repogroup
+        mode: "2775"
+      become: true
+
+    - name: Clone or refresh the repo in staging (destructive for tracked files only)
+      ansible.builtin.git:
+        repo: "{{ git_ssh_base }}/{{ source_repo }}"
+        dest: "{{ staging_path }}/{{ source_repo }}"
+        version: "{{ cd_version }}"
+        update: true
+        force: true
+        accept_hostkey: true
+      register: clone
+      # Must run as semaphore (its SSH key reaches GitHub). The inventory sets ansible_become: true,
+      # and a variable beats the keyword, so override the variable itself.
+      vars:
+        ansible_become: false
+
+    - name: Report commit
+      ansible.builtin.debug:
+        msg: "{{ source_repo }}: {{ 'UPDATED' if clone.changed else 'already current' }} ({{ (clone.before | default('', true) | string)[:8] or 'new clone' }} -> {{ (clone.after | default('', true) | string)[:8] }})"
+
+    - name: Count files in the clone
+      ansible.builtin.shell: >-
+        find "{{ staging_path }}/{{ source_repo }}" -path '*/.git' -prune -o -type f -print | wc -l
+      register: file_count
+      changed_when: false
+
+    - name: Refuse to continue from an empty or broken clone
+      ansible.builtin.assert:
+        that: (file_count.stdout | int) >= (min_files | int)
+        fail_msg: "Only {{ file_count.stdout }} files after clone (minimum {{ min_files }}). Stopping."
+        quiet: true
+
+    - name: Check requested stacks exist in the clone
+      ansible.builtin.stat:
+        path: "{{ staging_path }}/{{ source_repo }}/{{ item }}"
+      register: stack_dirs
+      loop: "{{ cd_targets }}"
+
+    - name: Fail if a requested stack folder is missing from the repo
+      ansible.builtin.assert:
+        that: item.stat.exists and item.stat.isdir
+        fail_msg: "Stack folder '{{ item.item }}' is not in {{ source_repo }} @ {{ cd_version }}"
+        quiet: true
+      loop: "{{ stack_dirs.results }}"
+      loop_control:
+        label: "{{ item.item }}"
