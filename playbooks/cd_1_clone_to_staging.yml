@@ -9,6 +9,7 @@
 # Replaces the old Unraid -> cyborg rsync. Anything not committed to GitHub is NOT deployed.
 # Runs as the semaphore user (its SSH key must have read access to the GitHub repo).
 
+
 - name: CD 1 - clone GitHub into staging on the hub
   hosts: cyborg.kane.mk
   gather_facts: false

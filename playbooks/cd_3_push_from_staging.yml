@@ -17,6 +17,7 @@
 # repogroup (gid 1004) and the semaphore/murry users already exist on every host, {{ dest_base_path }} exists there.
 # Dry run: add CLI args ["--check","--diff"] in Semaphore.
 
+
 - name: CD 3a - staging to /opt/repos on the hub
   hosts: cyborg.kane.mk
   gather_facts: false
