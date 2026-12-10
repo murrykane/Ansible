@@ -107,7 +107,8 @@
           - "Protected folders on the hub: {{ hub_protected }}"
           - "Code pass: {{ code_pass.stdout_lines | reject('match', '^\\.d') | list | length }} change line(s)"
           - "Secrets pass: {{ secret_pass.stdout_lines | reject('match', '^\\.d') | list | length }} change line(s)"
-          - "{{ code_pass.stdout_lines | reject('match', '^\\.d') | list | first(40) }}"
+          - "First 40 code changes:"
+          - "{{ (code_pass.stdout_lines | reject('match', '^\\.d') | list)[:40] }}"
 
 - name: CD 3b - push /opt/repos from the hub to the other docker hosts
   hosts: repo_servers:!cyborg.kane.mk
