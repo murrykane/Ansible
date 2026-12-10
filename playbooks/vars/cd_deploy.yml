@@ -1,0 +1,40 @@
+---
+# vars/cd_deploy.yml - shared settings for the V2 CI/CD playbooks (cd_1, cd_2, cd_3).
+# Review every value marked CHECK before the first run.
+
+hub_host: cyborg.kane.mk
+
+# CHECK: GitHub SSH base and the repo that holds the stack folders. The semaphore user on the hub
+# needs a deploy key (read-only) for this repo.
+git_ssh_base: git@github.com:murrykane
+source_repo: kaneworld
+git_branch: main
+
+# CHECK: staging lives on the hub only. The clone lands in {{ staging_path }}/{{ source_repo }}.
+staging_path: /opt/staging
+
+# Hub destination, and the same path on every other docker host.
+repo_base_path: /opt/repos
+dest_base_path: /opt/repos
+containers_base_path: /home/murry/containers
+
+# Refuse to mirror from a broken clone.
+min_files: 50
+
+# Files that are secrets: written only by cd_2, copied by their own rsync pass, never touched by the code pass.
+secret_names: [".env", "cf-token", "acme.json"]
+# Secret files that cd_2 creates and cd_3 distributes (acme.json is live Traefik state, never distributed).
+distributed_secret_names: [".env", "cf-token"]
+
+# CHECK: Dockhand's container user must be able to read these. 0640 + repogroup assumes it is in repogroup.
+secret_mode: "0640"
+secret_owner: semaphore
+secret_group: repogroup
+
+# Folders/files that never go to the hosts.
+never_push: [".git", ".gitignore", "README.md", "/.github", "/.gitleaks*"]
+# Live data inside stack folders. Never overwritten or deleted by the overlay.
+live_data_excludes: ["dockhand_data"]
+
+# Parallel Infisical exports in cd_2.
+export_parallel: 8

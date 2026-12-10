@@ -1,0 +1,180 @@
+---
+# cd_3_push_from_staging.yml - step 3 of the V2 pipeline.
+#
+#   Play 1 (hub)        staging -> /opt/repos on cyborg (code pass, then secrets pass)
+#   Play 2 (others)     /opt/repos on cyborg -> /opt/repos on every other repo_servers host
+#   Play 3 (all)        overlay /opt/repos/<repo>/<stack> -> /home/murry/containers/<stack> on the host that runs it
+#
+# Extra vars (optional):
+#   target_stacks   limit the overlay (Play 3) to these stacks. Empty = every stack that exists on the host.
+#                   The /opt/repos mirror (Plays 1-2) always covers the whole tree: rsync only sends what changed.
+#
+# Two rsync passes keep secrets separate from code:
+#   code pass     --delete, secrets and live data excluded (so they are neither sent nor deleted)
+#   secrets pass  .env and cf-token only, mode {{ secret_mode }}, no delete
+#
+# Assumptions (same as repo_sync.yml): the Semaphore container mounts the hub's /opt/repos,
+# repogroup (gid 1004) and the semaphore/murry users already exist on every host, {{ dest_base_path }} exists there.
+# Dry run: add CLI args ["--check","--diff"] in Semaphore.
+
+- name: CD 3a - staging to /opt/repos on the hub
+  hosts: cyborg.kane.mk
+  gather_facts: false
+  any_errors_fatal: true
+  vars_files: [vars/cd_deploy.yml]
+  vars:
+    src: "{{ staging_path }}/{{ source_repo }}/"
+    dest: "{{ repo_base_path }}/{{ source_repo }}/"
+    code_excludes: "{{ (never_push + secret_names + live_data_excludes) | map('regex_replace', '^', '--exclude=') | list }}"
+    secret_includes: "{{ distributed_secret_names | map('regex_replace', '^', '--include=') | list }}"
+
+  tasks:
+    - name: Ensure hub destination exists
+      ansible.builtin.file:
+        path: "{{ dest }}"
+        state: directory
+        owner: semaphore
+        group: repogroup
+        mode: "2775"
+      become: true
+
+    # Code pass. Excluded names are protected from --delete on the receiver. Never add --delete-excluded.
+    - name: Mirror code from staging (delete files that left git)
+      ansible.builtin.command:
+        argv: >-
+          {{
+            ['rsync', '-a', '--delete', '--itemize-changes', '--chown=semaphore:repogroup',
+             '--chmod=D2775,Fu+rw,Fg+r,Fo+r']
+            + code_excludes
+            + (['--dry-run'] if ansible_check_mode else [])
+            + [src, dest]
+          }}
+      become: true
+      check_mode: false
+      register: code_pass
+      changed_when: code_pass.stdout_lines | reject('match', '^\.d') | reject('match', '^cannot delete') | list | length > 0
+
+    # Secrets pass. Only .env / cf-token files, tightly permissioned, never deleted.
+    - name: Copy secrets from staging
+      ansible.builtin.command:
+        argv: >-
+          {{
+            ['rsync', '-a', '--prune-empty-dirs', '--itemize-changes', '--chown=' ~ secret_owner ~ ':' ~ secret_group,
+             '--chmod=D2775,F' ~ (secret_mode | regex_replace('^0', '')), '--exclude=.git']
+            + ['--include=*/'] + secret_includes + ['--exclude=*']
+            + (['--dry-run'] if ansible_check_mode else [])
+            + [src, dest]
+          }}
+      become: true
+      check_mode: false
+      register: secret_pass
+      changed_when: secret_pass.stdout_lines | reject('match', '^\.d') | list | length > 0
+
+    - name: Summary
+      ansible.builtin.debug:
+        msg:
+          - "Code pass: {{ code_pass.stdout_lines | reject('match', '^\\.d') | list | length }} change line(s)"
+          - "Secrets pass: {{ secret_pass.stdout_lines | reject('match', '^\\.d') | list | length }} change line(s)"
+          - "{{ code_pass.stdout_lines | reject('match', '^\\.d') | list | first(40) }}"
+
+- name: CD 3b - push /opt/repos from the hub to the other docker hosts
+  hosts: repo_servers:!cyborg.kane.mk
+  gather_facts: false
+  vars_files: [vars/cd_deploy.yml]
+  vars:
+    code_excludes: "{{ (never_push + secret_names + live_data_excludes) | map('regex_replace', '^', '--exclude=') | list }}"
+    secret_includes: "{{ distributed_secret_names | map('regex_replace', '^', '--include=') | list }}"
+
+  tasks:
+    - name: Mirror code from the hub
+      ansible.posix.synchronize:
+        src: "{{ repo_base_path }}/{{ source_repo }}/"
+        dest: "{{ dest_base_path }}/{{ source_repo }}/"
+        delete: true
+        recursive: true
+        delay_updates: false   # rsync refuses --delay-updates together with --inplace
+        rsync_opts: "{{ ['--inplace', '--itemize-changes'] + code_excludes }}"
+      become: true
+      register: code_push
+
+    - name: Copy secrets from the hub
+      ansible.posix.synchronize:
+        src: "{{ repo_base_path }}/{{ source_repo }}/"
+        dest: "{{ dest_base_path }}/{{ source_repo }}/"
+        recursive: true
+        delay_updates: false
+        rsync_opts: "{{ ['--inplace', '--prune-empty-dirs', '--itemize-changes', '--exclude=.git', '--include=*/'] + secret_includes + ['--exclude=*'] }}"
+      become: true
+      register: secret_push
+
+    - name: Summary
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: code {{ code_push.stdout_lines | default([]) | reject('match', '^\\.d') | list | length }} line(s), secrets {{ secret_push.stdout_lines | default([]) | reject('match', '^\\.d') | list | length }} line(s)"
+
+- name: CD 3c - overlay into /home/murry/containers on the host that runs each stack
+  hosts: repo_servers
+  gather_facts: false
+  vars_files: [vars/cd_deploy.yml]
+  vars:
+    cd_targets: "{{ target_stacks | default([]) }}"
+    overlay_excludes: "{{ (['acme.json'] + live_data_excludes + ['.git']) | map('regex_replace', '^', '--exclude=') | list }}"
+
+  tasks:
+    - name: Find live container directories on this host
+      ansible.builtin.find:
+        paths: "{{ containers_base_path }}"
+        file_type: directory
+        recurse: false
+      register: container_dirs
+
+    - name: Find stack folders in the repo on this host
+      ansible.builtin.find:
+        paths: "{{ dest_base_path }}/{{ source_repo }}"
+        file_type: directory
+        recurse: false
+      register: repo_dirs
+
+    # A stack is "on this host" when its folder exists in both places.
+    - name: Stacks that exist in both locations
+      ansible.builtin.set_fact:
+        matched_containers: >-
+          {{
+            (container_dirs.files | map(attribute='path') | map('basename') | list)
+            | intersect(repo_dirs.files | map(attribute='path') | map('basename') | list)
+          }}
+
+    - name: Narrow to the requested stacks
+      ansible.builtin.set_fact:
+        overlay_stacks: "{{ matched_containers if (cd_targets | length == 0) else (matched_containers | intersect(cd_targets)) }}"
+
+    # Repo files (including .env / cf-token) overwrite the live files. Nothing is deleted.
+    # --inplace keeps the inode so single-file mounts (traefik config.yml) stay live.
+    - name: Overlay repo files onto the live container directories
+      ansible.builtin.command:
+        argv: >-
+          {{
+            ['rsync', '--chown=murry:murry', '-ar', '--inplace', '--itemize-changes']
+            + (['--dry-run'] if ansible_check_mode else [])
+            + overlay_excludes
+            + [dest_base_path ~ '/' ~ source_repo ~ '/' ~ item ~ '/', containers_base_path ~ '/' ~ item ~ '/']
+          }}
+      become: true
+      check_mode: false
+      register: overlay
+      loop: "{{ overlay_stacks }}"
+      loop_control:
+        label: "{{ item }}"
+      changed_when: overlay.stdout_lines | reject('match', '^\.d') | list | length > 0
+
+    - name: Summary
+      ansible.builtin.debug:
+        msg:
+          - "{{ inventory_hostname }}: overlay ran for {{ overlay_stacks | length }} stack(s)"
+          - "Changed: {{ overlay.results | default([]) | selectattr('changed') | map(attribute='item') | list }}"
+
+    # Requested stacks that no host runs (no live folder anywhere) still get Dockhand-deployed from /opt/repos.
+    - name: Requested stacks with no live folder on any host
+      ansible.builtin.debug:
+        msg: "{{ cd_targets | difference(groups['repo_servers'] | map('extract', hostvars, 'matched_containers') | flatten) }}"
+      run_once: true
+      when: cd_targets | length > 0
