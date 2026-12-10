@@ -4,6 +4,14 @@
 
 hub_host: cyborg.kane.mk
 
+# Stacks to act on. Semaphore survey variables arrive as STRINGS, so accept all of these:
+#   a real list, a JSON string '["a","b"]', or a space/comma separated string "a b" / "a,b". Empty = all stacks.
+cd_targets: >-
+  {{ [] if ((target_stacks | default('', true)) | length == 0)
+     else (target_stacks if target_stacks is not string
+     else ((target_stacks | from_json) if ((target_stacks | trim)[0] == '[')
+     else (target_stacks | replace(',', ' ') | split))) }}
+
 # CHECK: GitHub SSH base and the repo that holds the stack folders. The semaphore user on the hub
 # needs a deploy key (read-only) for this repo.
 git_ssh_base: git@github.com:murrykane

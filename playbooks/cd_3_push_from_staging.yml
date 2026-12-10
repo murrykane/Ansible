@@ -116,7 +116,6 @@
   gather_facts: false
   vars_files: [vars/cd_deploy.yml]
   vars:
-    cd_targets: "{{ target_stacks | default([]) }}"
     overlay_excludes: "{{ (['acme.json'] + live_data_excludes + ['.git']) | map('regex_replace', '^', '--exclude=') | list }}"
 
   tasks:
