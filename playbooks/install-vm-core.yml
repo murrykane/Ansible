@@ -33,6 +33,8 @@
           - tree
           - net-tools
           - btop
+          - lldpd 
+          - snmpd
         update_cache: true
 
     - name: Ensure SSH service is running and enabled
@@ -161,6 +163,47 @@
         path: /etc/sudoers.d/90-kane-init
         line: "{{ item.name }} ALL=(ALL) NOPASSWD:ALL"
       loop: "{{ usersWithIDs }}"
+
+    - name: Append line to lldpd.conf to enable LLDP on all interfaces
+      ansible.builtin.lineinfile:
+        path: /etc/default/lldpd
+        line: "DAEMON_ARGS=\"-x\""
+      notify: Restart lldpd
+
+    - name: Configure SNMP to listen on all IPv4 interfaces
+      ansible.builtin.blockinfile:
+        path: /etc/snmp/snmpd.conf
+        block: |
+          # Listen on all IPv4 interfaces, not just localhost (Debian default is 127.0.0.1,[::1])
+          agentaddress udp:161
+          # Let lldpd attach as an AgentX subagent
+          master agentx
+          # Show the whole MIB tree to your own community
+          view all included .1
+          rocommunity checkmkkaneco 192.168.1.0/24 -V all
+      notify: Restart snmpd
+
+    - name: Ensure services are running and enabled
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: started
+        enabled: yes
+      loop:
+        - lldpd
+        - snmpd
+
+
+    handlers:
+      - name: Restart lldpd
+        ansible.builtin.systemd:
+          name: lldpd
+          state: restarted
+
+      - name: Restart snmpd
+        ansible.builtin.systemd:
+          name: snmpd
+          state: restarted
+
 
     # - name: Create users
     #   user:
