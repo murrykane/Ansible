@@ -193,16 +193,16 @@
         - snmpd
 
 
-    handlers:
-      - name: Restart lldpd
-        ansible.builtin.systemd:
-          name: lldpd
-          state: restarted
+  handlers:
+    - name: Restart lldpd
+      ansible.builtin.systemd:
+        name: lldpd
+        state: restarted
 
-      - name: Restart snmpd
-        ansible.builtin.systemd:
-          name: snmpd
-          state: restarted
+    - name: Restart snmpd
+      ansible.builtin.systemd:
+        name: snmpd
+        state: restarted
 
 
     # - name: Create users
