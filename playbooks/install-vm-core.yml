@@ -204,7 +204,6 @@
         name: snmpd
         state: restarted
 
-
     # - name: Create users
     #   user:
     #     name: "{{ item }}"
