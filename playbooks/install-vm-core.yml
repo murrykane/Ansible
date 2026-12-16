@@ -183,6 +183,13 @@
           rocommunity checkmkkaneco 192.168.1.0/24 -V all
       notify: Restart snmpd
 
+    - name: Disable default localhost-only SNMP listener
+      ansible.builtin.lineinfile:
+        path: /etc/snmp/snmpd.conf
+        regexp: '^agentaddress\s+127\.0\.0\.1,\[::1\]'
+        line: '#agentaddress  127.0.0.1,[::1]'
+      notify: Restart snmpd
+
     - name: Ensure services are running and enabled
       ansible.builtin.systemd:
         name: "{{ item }}"
