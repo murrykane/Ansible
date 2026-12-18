@@ -1,19 +1,28 @@
-# label: %name%<br><i>%model% | %ip%</i><br>%info%
-# style: rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;
+# label: <b>%name%</b><br>%info%
+# stylename: kind
+# styles: {"dev":"rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontColor=#000000;align=left;spacingLeft=6;","grp":"rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontColor=#000000;align=left;spacingLeft=6;fontSize=10;"}
 # connect: {"from":"uplink","to":"id","invert":true,"style":"endArrow=none;"}
 # width: auto
 # height: auto
 # padding: 15
-# ignore: id,uplink,info
+# ignore: id,uplink,kind
 # nodespacing: 20
 # levelspacing: 90
 # layout: horizontaltree
 ## CSV below
-id,name,model,ip,uplink,info
-edgerouter,EdgeRouter-12,ER-12,192.168.1.1,,
+id,name,uplink,kind,info
+18:e8:29:b5:b7:55,EdgeRouter-12,,dev,ER-12 | 192.168.1.1
 {% for d in devices %}
 {% set up = d.uplink | default(d.last_uplink | default({})) %}
-{% set wired = clients | selectattr('sw_mac','defined') | selectattr('sw_mac','equalto',d.mac) | list | length %}
-{% set wifi = clients | selectattr('ap_mac','defined') | selectattr('ap_mac','equalto',d.mac) | list | length %}
-{{ d.mac }},{{ (d.name | default(d.mac)) | replace(',',' ') }},{{ d.model | default('') }},{{ d.ip | default('') }},{{ up.uplink_mac | default('edgerouter') }},{% if up.uplink_remote_port is defined %}uplink port {{ up.uplink_remote_port }} | {% endif %}{{ wired }} wired / {{ wifi }} wifi
+{% set wifi = clients | selectattr('ap_mac','defined') | selectattr('ap_mac','equalto',d.mac) | list %}
+{% set wired = clients | selectattr('sw_mac','defined') | selectattr('sw_mac','equalto',d.mac) | list %}
+{{ d.mac }},{{ d.name | default(d.mac) | replace(',',' ') }},{{ up.uplink_mac | default('18:e8:29:b5:b7:55') }},dev,"{{ d.model | default('') }} | {{ d.ip | default('') }}{% if up.uplink_remote_port is defined %} | uplink port {{ up.uplink_remote_port }}{% endif %} | {{ wired | length }} wired / {{ wifi | length }} wifi"
+{% if show_clients | default(true) %}
+{% for g in wifi | groupby('essid', default='unknown') %}
+{{ d.mac }}-w-{{ g.grouper }},WiFi {{ g.grouper }} ({{ g.list | length }}),{{ d.mac }},grp,"{% for c in g.list %}{{ (c.name | default(c.hostname | default(c.mac))) | replace('"','') }}{% if not loop.last %}<br>{% endif %}{% endfor %}"
+{% endfor %}
+{% for g in wired | groupby('network', default='untagged') %}
+{{ d.mac }}-e-{{ g.grouper }},Wired {{ g.grouper }} ({{ g.list | length }}),{{ d.mac }},grp,"{% for c in g.list %}{{ (c.name | default(c.hostname | default(c.mac))) | replace('"','') }}{% if c.sw_port is defined %} (port {{ c.sw_port }}){% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}"
+{% endfor %}
+{% endif %}
 {% endfor %}
