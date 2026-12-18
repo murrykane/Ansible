@@ -1,6 +1,6 @@
 # label: <b>%name%</b><br>%info%
 # stylename: kind
-# styles: {"dev":"rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontColor=#000000;align=left;spacingLeft=6;","grp":"rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontColor=#000000;align=left;spacingLeft=6;fontSize=10;"}
+# styles: {"dev":"rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontColor=#000000;align=left;spacingLeft=6;","grp":"rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontColor=#000000;align=left;spacingLeft=6;fontSize=10;","host":"rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontColor=#000000;align=left;spacingLeft=6;fontSize=10;","vm":"rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontColor=#000000;align=left;spacingLeft=6;fontSize=10;"}
 # connect: {"from":"uplink","to":"id","invert":true,"style":"endArrow=none;"}
 # width: auto
 # height: auto
@@ -11,18 +11,54 @@
 # layout: horizontaltree
 ## CSV below
 id,name,uplink,kind,info
-18:e8:29:b5:b7:55,EdgeRouter-12,,dev,ER-12 | 192.168.1.1
+{# ---- pass 1: match inventory hosts to UniFi clients ---- #}
+{% set inv = namespace(rows=[], macs=[], unplaced=false) %}
+{% for h in groups['all'] if h != 'localhost' %}
+{% set hv = hostvars[h] %}
+{% set short = h.split('.')[0] | lower %}
+{% set want = (topo_unifi_names | default({})).get(short, short) | lower %}
+{% set tp = (topo_parents | default({})).get(short) %}
+{% set m = namespace(c=none) %}
+{% for c in clients %}
+{% if m.c is none and (((c.name | default('')) | lower) == want or ((c.hostname | default('')) | lower) == want) %}
+{% set m.c = c %}
+{% endif %}
+{% endfor %}
+{% if topo_groups is not defined or (hv.group_names | intersect(topo_groups) | length) > 0 %}
+{% set inv.rows = inv.rows + [{'h': short, 'f': h, 'g': hv.group_names, 'c': m.c, 'tp': tp}] %}
+{% if m.c is not none %}{% set inv.macs = inv.macs + [m.c.mac] %}{% endif %}
+{% if m.c is none and not tp %}{% set inv.unplaced = true %}{% endif %}
+{% endif %}
+{% endfor %}
+{{ root_mac }},EdgeRouter-12,,dev,ER-12 | 192.168.1.1
+{% if inv.unplaced %}
+unplaced,Unplaced hosts,{{ root_mac }},dev,"not found in UniFi: add to topo_parents or topo_unifi_names"
+{% endif %}
 {% for d in devices %}
 {% set up = d.uplink | default(d.last_uplink | default({})) %}
 {% set wifi = clients | selectattr('ap_mac','defined') | selectattr('ap_mac','equalto',d.mac) | list %}
 {% set wired = clients | selectattr('sw_mac','defined') | selectattr('sw_mac','equalto',d.mac) | list %}
-{{ d.mac }},{{ d.name | default(d.mac) | replace(',',' ') }},{{ up.uplink_mac | default('18:e8:29:b5:b7:55') }},dev,"{{ d.model | default('') }} | {{ d.ip | default('') }}{% if up.uplink_remote_port is defined %} | uplink port {{ up.uplink_remote_port }}{% endif %} | {{ wired | length }} wired / {{ wifi | length }} wifi"
+{{ d.mac }},{{ d.name | default(d.mac) | replace(',',' ') }},{{ up.uplink_mac | default(root_mac) }},dev,"{{ d.model | default('') }} | {{ d.ip | default('') }}{% if up.uplink_remote_port is defined %} | uplink port {{ up.uplink_remote_port }}{% endif %} | {{ wired | length }} wired / {{ wifi | length }} wifi"
 {% if show_clients | default(true) %}
-{% for g in wifi | groupby('essid', default='unknown') %}
+{% for g in wifi | rejectattr('mac','in',inv.macs) | list | groupby('essid', default='unknown') %}
 {{ d.mac }}-w-{{ g.grouper }},WiFi {{ g.grouper }} ({{ g.list | length }}),{{ d.mac }},grp,"{% for c in g.list %}{{ (c.name | default(c.hostname | default(c.mac))) | replace('"','') }}{% if not loop.last %}<br>{% endif %}{% endfor %}"
 {% endfor %}
-{% for g in wired | groupby('network', default='untagged') %}
+{% for g in wired | rejectattr('mac','in',inv.macs) | list | groupby('network', default='untagged') %}
 {{ d.mac }}-e-{{ g.grouper }},Wired {{ g.grouper }} ({{ g.list | length }}),{{ d.mac }},grp,"{% for c in g.list %}{{ (c.name | default(c.hostname | default(c.mac))) | replace('"','') }}{% if c.sw_port is defined %} (port {{ c.sw_port }}){% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}"
 {% endfor %}
 {% endif %}
+{% endfor %}
+{# ---- pass 2: inventory hosts ---- #}
+{% for r in inv.rows %}
+{% set c = r.c %}
+{% if r.tp %}
+{% set par = 'host-' ~ r.tp %}
+{% elif c is not none and c.sw_mac is defined %}
+{% set par = c.sw_mac %}
+{% elif c is not none and c.ap_mac is defined %}
+{% set par = c.ap_mac %}
+{% else %}
+{% set par = 'unplaced' %}
+{% endif %}
+host-{{ r.h }},{{ r.h }},{{ par }},{{ 'vm' if r.tp else 'host' }},"{{ r.f }}{% if c is not none and c.sw_port is defined %} | port {{ c.sw_port }}{% endif %}{% if r.g | length > 0 %} | {{ r.g | join(', ') }}{% endif %}"
 {% endfor %}

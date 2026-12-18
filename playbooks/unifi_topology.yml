@@ -8,6 +8,28 @@
     site: default
     out_dir: /home/murry/exports
     out_file: "{{ out_dir }}/unifi-topology.csv"
+    root_mac: "18:e8:29:b5:b7:55"
+    # short inventory name -> short name of the host it runs on
+    topo_parents:
+      # apex
+      dns-secondary: apex
+      mkserver: apex
+      raptor: apex
+      stargate: apex
+      # athena
+      dns-primary: athena
+      pbs: athena
+      cyborg: athena
+      # coco
+      auth: coco
+      unifi: coco
+      docker-ceph: coco
+      hahome-prod-1: coco
+      # mini
+      pbs-mini: mini
+      docker-dev: mini
+    topo_unifi_names:
+      murdognas: murdognasa1
   tasks:
     - name: Login
       ansible.builtin.uri:
