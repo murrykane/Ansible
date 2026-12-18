@@ -1,14 +1,12 @@
----
-- name: Export UniFi topology to draw.io CSV
-  hosts: localhost
-  gather_facts: false
   vars:
-    unifi_base: "https://{{ unifi_gateway }}:8443"
+    unifi_base: "https://unifi.local.kaneworld.org"
+    net: "{{ unifi_base }}/proxy/network"
+    site: default
     out_file: "{{ playbook_dir }}/exports/unifi-topology.csv"
   tasks:
     - name: Login
       ansible.builtin.uri:
-        url: "{{ unifi_base }}/api/login"
+        url: "{{ unifi_base }}/api/auth/login"
         method: POST
         body_format: json
         body: { username: "{{ unifi_user }}", password: "{{ unifi_pass }}" }
@@ -16,21 +14,9 @@
       register: login
       no_log: true
 
-    - name: Get sites
-      ansible.builtin.uri:
-        url: "{{ unifi_base }}/api/self/sites"
-        headers: { Cookie: "{{ login.cookies_string }}" }
-        validate_certs: false
-        return_content: true
-      register: sites
-
-    - name: Resolve site name from description
-      ansible.builtin.set_fact:
-        site: "{{ sites.json.data | selectattr('desc','equalto',unifi_site) | map(attribute='name') | first | default('default') }}"
-
     - name: Get devices
       ansible.builtin.uri:
-        url: "{{ unifi_base }}/api/s/{{ site }}/stat/device"
+        url: "{{ net }}/api/s/{{ site }}/stat/device"
         headers: { Cookie: "{{ login.cookies_string }}" }
         validate_certs: false
         return_content: true
@@ -38,23 +24,8 @@
 
     - name: Get clients
       ansible.builtin.uri:
-        url: "{{ unifi_base }}/api/s/{{ site }}/stat/sta"
+        url: "{{ net }}/api/s/{{ site }}/stat/sta"
         headers: { Cookie: "{{ login.cookies_string }}" }
         validate_certs: false
         return_content: true
       register: sta
-
-    - name: Ensure export dir exists
-      ansible.builtin.file:
-        path: "{{ out_file | dirname }}"
-        state: directory
-        mode: "0755"
-
-    - name: Render draw.io CSV
-      ansible.builtin.template:
-        src: unifi_drawio.csv.j2
-        dest: "{{ out_file }}"
-        mode: "0644"
-      vars:
-        devices: "{{ dev.json.data }}"
-        clients: "{{ sta.json.data }}"
