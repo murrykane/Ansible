@@ -1,0 +1,19 @@
+# label: %name%<br><i>%model% | %ip%</i><br>%info%
+# style: rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;
+# connect: {"from":"uplink","to":"id","invert":true,"style":"endArrow=none;"}
+# width: auto
+# height: auto
+# padding: 15
+# ignore: id,uplink,info
+# nodespacing: 20
+# levelspacing: 90
+# layout: horizontaltree
+## CSV below
+id,name,model,ip,uplink,info
+edgerouter,EdgeRouter-12,ER-12,192.168.1.1,,
+{% for d in devices %}
+{% set up = d.uplink | default(d.last_uplink | default({})) %}
+{% set wired = clients | selectattr('sw_mac','defined') | selectattr('sw_mac','equalto',d.mac) | list | length %}
+{% set wifi = clients | selectattr('ap_mac','defined') | selectattr('ap_mac','equalto',d.mac) | list | length %}
+{{ d.mac }},{{ (d.name | default(d.mac)) | replace(',',' ') }},{{ d.model | default('') }},{{ d.ip | default('') }},{{ up.uplink_mac | default('edgerouter') }},{% if up.uplink_remote_port is defined %}uplink port {{ up.uplink_remote_port }} | {% endif %}{{ wired }} wired / {{ wifi }} wifi
+{% endfor %}
