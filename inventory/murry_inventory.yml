@@ -119,3 +119,6 @@ all:
         ansible_user: murry
         ansible_become: true 
         ansible_become_method: sudo
+    topo_only:
+      hosts:
+        hahome-prod-1.kane.mk:
