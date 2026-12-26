@@ -1,8 +1,9 @@
+# Handlers run in the order listed here, so the reload must come first
+- name: reload systemd
+  systemd:
+    daemon_reload: true
+
 - name: restart docker
   systemd:
     name: docker
     state: restarted
-
-- name: reload systemd
-  systemd:
-    daemon_reload: true
