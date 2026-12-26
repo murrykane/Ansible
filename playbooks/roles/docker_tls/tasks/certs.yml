@@ -1,11 +1,13 @@
 - name: Create TLS directories
   file:
-    path: "{{ item }}"
+    path: "{{ item.path }}"
     state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
     mode: '0700'
   loop:
-    - "{{ docker_tls_dir }}"
-    - "{{ docker_user_cert_dir }}"
+    - { path: "{{ docker_tls_dir }}", owner: root }
+    - { path: "{{ docker_user_cert_dir }}", owner: murry }
 
 # -----------------------------
 # Check if cert exists
@@ -109,6 +111,7 @@
 
       [ext]
       subjectAltName = {{ docker_tls_san | join(',') }}
+  register: san_config
 
 - name: Generate server cert
   shell: |
@@ -124,7 +127,8 @@
       -extensions ext -extfile server.cnf
   args:
     chdir: "{{ docker_tls_dir }}"
-  when: regenerate_certs
+  when: regenerate_certs or san_config is changed
+  notify: restart docker
 
 # -----------------------------
 # Client cert
@@ -154,7 +158,7 @@
     remote_src: true
     owner: murry
     group: murry
-    mode: '0644'
+    mode: "{{ '0600' if item == 'key.pem' else '0644' }}"
   loop:
     - ca.pem
     - cert.pem

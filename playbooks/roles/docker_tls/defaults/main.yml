@@ -2,8 +2,10 @@ docker_tls_dir: /etc/docker/tls
 docker_cert_days: 3650
 docker_user_cert_dir: /home/murry/certs
 
-docker_tls_host: "{{ ansible_default_ipv4.address }}"
+docker_tls_host: "{{ ansible_facts['default_ipv4']['address'] }}"
 docker_tls_san:
+  - "DNS:{{ inventory_hostname }}"
+  - "DNS:{{ inventory_hostname_short }}"
   - "IP:{{ docker_tls_host }}"
   - "IP:127.0.0.1"
 
